@@ -12,7 +12,7 @@ the cross-generalization matrix:
         --weights ../experiments/Defocus_F4_Restormer/models/net_g_latest.pth \
         --data_root ./Datasets/ --tag Restormer_F4 \
         --test_levels f0 f1 f2 f3 f4 f5 f6 f7 f8 \
-        --out_csv ./defocus_results/defocus_matrix_f4_restormer.csv
+        --out_csv ./defocus_results/defocus_matrix.csv
 """
 import argparse
 import csv
@@ -78,6 +78,7 @@ def build_model(config_path, weights):
 
 
 def evaluate_level(model, inp_dir, gt_dir, factor, crop=None, save_dir=None):
+    """model=None scores the degraded input itself (identity restoration)."""
     files = natsorted(glob(os.path.join(inp_dir, '*.png')))
     if not files:
         print(f'  (no images in {inp_dir}) -- skipped')
@@ -86,16 +87,19 @@ def evaluate_level(model, inp_dir, gt_dir, factor, crop=None, save_dir=None):
     with torch.no_grad():
         for f_ in tqdm(files, leave=False):
             img = center_crop(np.float32(load_img(f_)) / 255., crop)
-            x = torch.from_numpy(img).permute(2, 0, 1).unsqueeze(0).cuda()
-            h, w = x.shape[2], x.shape[3]
-            H = ((h + factor) // factor) * factor
-            W = ((w + factor) // factor) * factor
-            padh = H - h if h % factor != 0 else 0
-            padw = W - w if w % factor != 0 else 0
-            x = F.pad(x, (0, padw, 0, padh), 'reflect')
+            if model is None:
+                out = img
+            else:
+                x = torch.from_numpy(img).permute(2, 0, 1).unsqueeze(0).cuda()
+                h, w = x.shape[2], x.shape[3]
+                H = ((h + factor) // factor) * factor
+                W = ((w + factor) // factor) * factor
+                padh = H - h if h % factor != 0 else 0
+                padw = W - w if w % factor != 0 else 0
+                x = F.pad(x, (0, padw, 0, padh), 'reflect')
 
-            out = model(x)[:, :, :h, :w]
-            out = torch.clamp(out, 0, 1).cpu().permute(0, 2, 3, 1).squeeze(0).numpy()
+                out = model(x)[:, :, :h, :w]
+                out = torch.clamp(out, 0, 1).cpu().permute(0, 2, 3, 1).squeeze(0).numpy()
 
             gt = center_crop(np.float32(load_img(os.path.join(gt_dir, os.path.basename(f_)))) / 255., crop)
             ps.append(psnr(gt, out, data_range=1.0))
@@ -107,13 +111,15 @@ def evaluate_level(model, inp_dir, gt_dir, factor, crop=None, save_dir=None):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--config', required=True, help='YAML with network_g (expert or AiO)')
-    ap.add_argument('--weights', required=True)
+    ap.add_argument('--config', help='YAML with network_g (expert or AiO)')
+    ap.add_argument('--weights')
+    ap.add_argument('--baseline', action='store_true',
+                    help='score the degraded input against GT; no model is loaded')
     ap.add_argument('--data_root', default='./Datasets')
     ap.add_argument('--group', default='Defocus')
     ap.add_argument('--split', default='val')
     ap.add_argument('--test_levels', nargs='+', required=True, help='e.g. f0 f2 f4 f5 f6 f7 f8')
-    ap.add_argument('--tag', required=True, help='row label for the CSV, e.g. Restormer_expert_f4')
+    ap.add_argument('--tag', help='row label for the CSV, e.g. Restormer_f4 (default "input" with --baseline)')
     ap.add_argument('--crop', type=int, default=None,
                     help='center-crop side length for inference (default: full image).')
     ap.add_argument('--save_images', action='store_true')
@@ -121,8 +127,12 @@ def main():
     ap.add_argument('--out_csv', default=None)
     args = ap.parse_args()
 
-    model, arch = build_model(args.config, args.weights)
-    model.cuda().eval()
+    if args.baseline:
+        model, arch = None, 'none'
+        args.tag = args.tag or 'input'
+    else:
+        model, arch = build_model(args.config, args.weights)
+        model.cuda().eval()
     factor = 8
 
     gt_dir = os.path.join(args.data_root, args.split, args.group, 'shared', 'target_crops')

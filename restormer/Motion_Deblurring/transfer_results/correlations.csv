@@ -1,0 +1,11 @@
+predictor,target,spearman_rho,perm_p
+|level index| (control),transfer,-0.3468988522669723,0.008
+|level index| (control),gain,-0.29478902279502067,0.038
+psf_angular.npz:D_rad,transfer,-0.5199910153880255,0.0
+psf_angular.npz:D_rad,gain,-0.5580752268329978,0.0
+psf_angular.npz:D_ang,transfer,-0.21036380308287064,0.1695
+psf_angular.npz:D_ang,gain,-0.1391489009383025,0.354
+psf_angular.npz:D_full,transfer,-0.30383738286250705,0.0255
+psf_angular.npz:D_full,gain,-0.25127859781091527,0.0755
+psf_angular.npz:rotation,transfer,-0.04053858975736125,0.768
+psf_angular.npz:rotation,gain,-0.015861527579665947,0.912
