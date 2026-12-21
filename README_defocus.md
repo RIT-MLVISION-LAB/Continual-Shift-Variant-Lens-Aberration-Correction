@@ -119,3 +119,21 @@ python ../tools/test_defocus.py --config ../configs/defocus/pilot/P_Expert_f4_Re
     --split test --group Defocus128_nonoise --out_csv ../results/g0/test_matrix_nonoise.csv
 python ../tools/g0_report.py --csv $CSV | tee ../logs/g0_report.txt
 ```
+
+## What to upload for analysis
+
+**While wave 1 runs.** Steps 1–4 finish in minutes, so send these right away:
+- `logs/remerge.txt` and `psf-processing/multifocus_psfs/remerged/remerge_manifest.json`
+- `logs/psf_bank.txt`
+- `logs/noise.txt`, `configs/defocus/noise.json` and `configs/defocus/noise_ptc.png`
+- `logs/check_pipeline.txt`
+- `restormer/Motion_Deblurring/Datasets/test/Defocus128/manifest.json`
+- The partial `restormer/experiments/<run>/train_<run>_*.log` for each run, once it has passed its first two
+  validations (5k iterations for pilot runs, 10k for the full run). This catches a broken pipeline, a data
+  bottleneck (`data_time`) or a bad learning curve early.
+- `logs/classical.txt`, `results/classical/classical_matrix.csv` and `classical_matrix.params.json`, when
+  step 7 finishes.
+
+**When wave 1 is done.**
+- The final `train_<run>_*.log` for all six runs
+- `results/g0/test_matrix.csv`, `results/g0/test_matrix_nonoise.csv` and `logs/g0_report.txt`
