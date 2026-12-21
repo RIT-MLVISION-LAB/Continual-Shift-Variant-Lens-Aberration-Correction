@@ -251,25 +251,28 @@ def main():
                 logger.info('\n Updating Patch_Size to {} and Batch_Size to {} \n'.format(mini_gt_size, mini_batch_size*torch.cuda.device_count())) 
                 logger_j[bs_j] = False
 
-            lq = train_data['lq']
-            gt = train_data['gt']
+            if 'lq' in train_data:  # pre-made pairs (legacy path)
+                lq = train_data['lq']
+                gt = train_data['gt']
 
-            if mini_batch_size < batch_size:
-                indices = random.sample(range(0, batch_size), k=mini_batch_size)
-                lq = lq[indices]
-                gt = gt[indices]
+                if mini_batch_size < batch_size:
+                    indices = random.sample(range(0, batch_size), k=mini_batch_size)
+                    lq = lq[indices]
+                    gt = gt[indices]
 
-            if mini_gt_size < gt_size:
-                x0 = int((gt_size - mini_gt_size) * random.random())
-                y0 = int((gt_size - mini_gt_size) * random.random())
-                x1 = x0 + mini_gt_size
-                y1 = y0 + mini_gt_size
-                lq = lq[:,:,x0:x1,y0:y1]
-                gt = gt[:,:,x0*scale:x1*scale,y0*scale:y1*scale]
-            ###-------------------------------------------
+                if mini_gt_size < gt_size:
+                    x0 = int((gt_size - mini_gt_size) * random.random())
+                    y0 = int((gt_size - mini_gt_size) * random.random())
+                    x1 = x0 + mini_gt_size
+                    y1 = y0 + mini_gt_size
+                    lq = lq[:,:,x0:x1,y0:y1]
+                    gt = gt[:,:,x0*scale:x1*scale,y0*scale:y1*scale]
+                ###-------------------------------------------
 
             
-            model.feed_train_data({'lq': lq, 'gt':gt})
+                model.feed_train_data({'lq': lq, 'gt': gt})
+            else:  # clean crops only: DefocusCleanModel degrades them on the GPU
+                model.feed_train_data(train_data)
             model.optimize_parameters(current_iter)
 
             iter_time = time.time() - iter_time

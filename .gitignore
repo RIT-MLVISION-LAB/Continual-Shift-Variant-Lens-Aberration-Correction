@@ -60,3 +60,6 @@ temp/
 *.bak
 *.backup
 *.log
+
+# defocus-v2: native-size re-merged PSFs are large; keep only the manifest
+psf-processing/multifocus_psfs/remerged/*.npy
