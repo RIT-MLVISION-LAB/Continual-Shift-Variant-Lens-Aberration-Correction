@@ -1,7 +1,7 @@
 # Defocus family — new protocol (Phase 0 / Gate G0)
 
 This branch (`defocus-v2`) implements the Phase-0 infrastructure from the experiment plan (v2.1): backlog
-items I0, I1a, I1, I2, I3, I4, I6 and I7. It also adds a GPU queue and a G0 report. Continual-learning code
+items I0, I1a, I1, I2, I3, I4, I6 and I7. It also adds a G0 report. Continual-learning code
 now lives in `legacy/`. The old 192-px protocol (offline LQ PNGs, `Options/Defocus_*`) is left untouched and
 still runs.
 
@@ -24,7 +24,6 @@ images in `splits/div2k_val50.txt`, which are excluded from training. The report
 | `physics/classical.py` | Wiener (1/f² prior) and Richardson–Lucy in the same convention |
 | `scripts/remerge_psfs.py` | I1a, with the acceptance check against the committed `psf_192` |
 | `scripts/noise_calibration.py` | I3 photon-transfer fit → `configs/defocus/noise.json` |
-| `scripts/gpu_queue.py` | one run per GPU, next config starts as soon as a GPU frees |
 | `tools/make_eval_sets.py` | fixed val/test sets (seeded noise) |
 | `tools/check_pipeline.py` | G0: torch pipeline vs `psf_convolve.py` within 1 LSB |
 | `tools/make_configs.py` | expert / AiO configs at P (30k) and F (100k) tiers |
@@ -84,21 +83,20 @@ for NZ in ../configs/defocus/noise.json none; do
 done
 ```
 
-**6. Wave 1 (4 GPUs, restormer/).** The queue starts the next run as soon as a GPU frees up.
+**6. Wave 1 (4 GPUs, restormer/).** One screen per GPU. Runs chained with `&&` start when the previous
+one finishes. BasicSR writes each run's full log to `experiments/<name>/train_<name>_*.log`, so nothing is lost
+if a screen closes.
 ```bash
-python ../tools/make_configs.py --tier pilot --experts f4 --noise none
-mkdir -p logs
-nohup python ../scripts/gpu_queue.py --gpus 0 1 2 3 --configs \
-    ../configs/defocus/full/F_Expert_f4_Restormer.yml \
-    ../configs/defocus/pilot/P_Expert_f4_Restormer.yml \
-    ../configs/defocus/pilot/P_Expert_f8_Restormer.yml \
-    ../configs/defocus/pilot/P_Expert_f0_Restormer.yml \
-    ../configs/defocus/pilot/P_Expert_f3_Restormer.yml \
-    ../configs/defocus/pilot/P_Expert_f4_Restormer_nonoise.yml \
-    > logs/queue.out 2>&1 &
-```
+export P=../configs/defocus/pilot F=../configs/defocus/full   # exported, so every new screen inherits them
 
-**7. Classical baselines (I7, CPU, in parallel with step 6, restormer/).**
+screen -S gpu0   # then, inside:
+export CUDA_VISIBLE_DEVICES=0 && ./train.sh $F/F_Expert_f4_Restormer.yml
+# Ctrl-a d to detach; the same pattern for the others:
+screen -S gpu1   #  export CUDA_VISIBLE_DEVICES=1 && ./train.sh $P/P_Expert_f4_Restormer.yml && ./train.sh $P/P_Expert_f3_Restormer.yml
+screen -S gpu2   #  export CUDA_VISIBLE_DEVICES=2 && ./train.sh $P/P_Expert_f8_Restormer.yml && ./train.sh $P/P_Expert_f4_Restormer_nonoise.yml
+screen -S gpu3   #  export CUDA_VISIBLE_DEVICES=3 && ./train.sh $P/P_Expert_f0_Restormer.yml
+```
+**7. Classical baselines (I7, CPU, in a fifth screen alongside step 6, restormer/).**
 ```bash
 python ../tools/classical_eval.py --group Defocus128 --psf-dir ../psf-processing/multifocus_psfs/psf_128 \
     --out_csv ../results/classical/classical_matrix.csv --workers 16 --rl | tee ../logs/classical.txt
