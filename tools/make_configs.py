@@ -3,14 +3,14 @@ I6: generate expert / AiO-subset configs for the new protocol (D-sched).
 
     P tier: 30k iters, periods [0.46, 0.54] x 30k = [13800, 16200]
     F tier: 100k iters, periods [46000, 54000]
-    eta_mins [3e-4, 1e-6], AdamW 3e-4, batch 6, patch 224, PSF 128 (GT crop 352)
+    eta_mins [3e-4, 1e-6], AdamW 3e-4, batch 6, patch 224, PSF 128 (GT crop 352),
+    noise-free (8-bit quantisation only)
 
 Paths inside the configs are relative to restormer/ (where training is launched).
 
     python tools/make_configs.py --tier pilot --experts f0 f1 f2 f3 f4 f5 f6 f7 f8
     python tools/make_configs.py --tier full  --experts f4
-    python tools/make_configs.py --tier pilot --aio f0 f4 f8          # anchor subset
-    python tools/make_configs.py --tier pilot --experts f4 --noise none   # noise-free ablation
+    python tools/make_configs.py --tier pilot --aio f8 f3 f0          # anchor subset
 """
 import argparse
 import os
@@ -46,17 +46,16 @@ num_gpu: 1
 manual_seed: {seed}
 
 degradation:
-  psf_dir: ../psf-processing/multifocus_psfs/psf_{psf}
+  psf_dir: ../psfs/psf_{psf}
   psf_size: {psf}
   psf_channel_order: bgr
   levels: [{levels}]
-  noise: {noise}
 
 datasets:
   train:
     name: train_{tag}
     type: Dataset_DefocusGT
-    dataroot_gt: ./Motion_Deblurring/Datasets/train/Defocus/shared/target_crops
+    dataroot_gt: ../datasets/DIV2K/DIV2K_train_HR
     exclude_list: ../splits/div2k_val50.txt
     crop_size: {crop}
     geometric_augs: true
@@ -71,7 +70,7 @@ datasets:
     iters: [{total}]
     gt_size: {patch}
     gt_sizes: [{patch}]
-    dataset_enlarge_ratio: 1
+    dataset_enlarge_ratio: 20   # 750 images -> 2.5k iterations per epoch
     prefetch_mode: ~
 {vals}
 {arch}
@@ -140,25 +139,22 @@ dist_params:
 VAL = """  val_{lvl}:
     name: val50_{lvl}
     type: Dataset_PairedImage
-    dataroot_gt: ./Motion_Deblurring/Datasets/val/{group}/shared/target_crops
-    dataroot_lq: ./Motion_Deblurring/Datasets/val/{group}/{lvl}/input_crops
+    dataroot_gt: ../datasets/defocus{psf}/val/shared/target_crops
+    dataroot_lq: ../datasets/defocus{psf}/val/{lvl}/input_crops
     io_backend:
       type: disk
 """
 
 
-def write(tier, arch, levels, kind, noise, psf, patch, seed):
+def write(tier, arch, levels, kind, psf, patch, seed):
     t = TIERS[tier]
-    nf = noise == 'none'
     tag = levels[0] if kind == 'Expert' else '-'.join(levels)
-    name = f"{t['prefix']}_{kind}_{tag}_{arch}" + ('_nonoise' if nf else '')
-    group = f'Defocus{psf}' + ('_nonoise' if nf else '')
-    vals = ''.join(VAL.format(lvl=lvl, group=group) for lvl in levels)
+    name = f"{t['prefix']}_{kind}_{tag}_{arch}"
+    vals = ''.join(VAL.format(lvl=lvl, psf=psf) for lvl in levels)
     txt = TEMPLATE.format(
-        title=f'{kind} on {", ".join(levels)} | {arch} | {tier} tier | PSF {psf} | '
-              + ('noise-free' if nf else 'calibrated noise'),
+        title=f'{kind} on {", ".join(levels)} | {arch} | {tier} tier | PSF {psf} | noise-free',
         name=name, seed=seed, psf=psf, levels=', '.join(levels),
-        noise='~' if nf else noise, tag=tag, crop=patch + psf, patch=patch, total=t['total'],
+        tag=tag, crop=patch + psf, patch=patch, total=t['total'],
         vals=vals, arch=ARCHS[arch], p1=round(0.46 * t['total']), p2=round(0.54 * t['total']),
         val_freq=t['val_freq'], print_freq=t['print_freq'], ckpt=t['ckpt'])
     out = os.path.join(ROOT, 'configs', 'defocus', tier, name + '.yml')
@@ -174,15 +170,14 @@ def main():
     ap.add_argument('--arch', default='Restormer', choices=list(ARCHS))
     ap.add_argument('--experts', nargs='*', default=[], help='one expert config per level')
     ap.add_argument('--aio', nargs='*', default=[], help='one AiO config on this anchor subset')
-    ap.add_argument('--noise', default='../configs/defocus/noise.json', help="path (relative to restormer/) or 'none'")
     ap.add_argument('--psf', type=int, default=128)
     ap.add_argument('--patch', type=int, default=224)
     ap.add_argument('--seed', type=int, default=100)
     args = ap.parse_args()
     for lvl in args.experts:
-        write(args.tier, args.arch, [lvl], 'Expert', args.noise, args.psf, args.patch, args.seed)
+        write(args.tier, args.arch, [lvl], 'Expert', args.psf, args.patch, args.seed)
     if args.aio:
-        write(args.tier, args.arch, args.aio, 'AiO', args.noise, args.psf, args.patch, args.seed)
+        write(args.tier, args.arch, args.aio, 'AiO', args.psf, args.patch, args.seed)
 
 
 if __name__ == '__main__':

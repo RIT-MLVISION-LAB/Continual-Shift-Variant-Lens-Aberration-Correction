@@ -1,17 +1,17 @@
 """
 Raw bracketed PSF captures -> merged kernel -> floor-removed kernel -> 768 crop.
 
-The math is a straight port of psf-processing/psf_merge.py,
-psf_floor_removal.py and psf_crop_and_viz.center_crop, so the re-merge can be
-checked against the committed psf_192 bank. The only structural change is that
-merging streams over exposures instead of holding every stack in memory.
+The math is a straight port of the original psf_merge.py / psf_floor_removal.py /
+psf_crop_and_viz.py (branch aio-baselines-integration); at Gate G0 the re-merge
+reproduced the old bank exactly (NCC 1.000 on all nine levels). Merging streams
+over exposures instead of holding every stack in memory.
 
 Raw layout (as used by psf_merge.py):
     <raw_root>/F<k>/exposure_<t>us/{dark,glare,signal}/<frames>
 
 Channel order: frames are read with cv2 (BGR for .png/.tif) or np.load (.npy,
-whatever order the capture code saved). The merged kernel keeps that order;
-psf_convolve.py paired PSF channel c with cv2 image channel c (BGR).
+whatever order the capture code saved). The raw captures are .png, so merged
+kernels are stored BGR (psf_channel_order: bgr in the configs).
 """
 import glob
 import os

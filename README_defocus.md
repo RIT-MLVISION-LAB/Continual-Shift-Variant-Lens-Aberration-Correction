@@ -1,139 +1,79 @@
-# Defocus family — new protocol (Phase 0 / Gate G0)
+# Defocus family: restoration under a measured through-focus phase-mask PSF family
 
-This branch (`defocus-v2`) implements the Phase-0 infrastructure from the experiment plan (v2.1): backlog
-items I0, I1a, I1, I2, I3, I4, I6 and I7. It also adds a G0 report. Continual-learning code
-now lives in `legacy/`. The old 192-px protocol (offline LQ PNGs, `Options/Defocus_*`) is left untouched and
-still runs.
+Branch `defocus-v2`. The experiment plan and all results so far live in the project plan
+(`feasibility_plan.md`, v2.2+). This file covers how to run things.
 
-## What changed, in one paragraph
+## Protocol in one paragraph
 
-Training no longer reads blurred PNGs. The loader returns a clean 352-px crop of the existing 512 GT tiles,
-dihedrally augmented on the GT side only, so the PSF keeps its measured orientation. `DefocusCleanModel` then
-builds each LQ on the GPU: sRGB → linear → per-sample FFT convolution with a 128-px measured PSF →
-Poisson–Gaussian noise → sRGB → 8-bit. The centre 224 is kept, where every pixel has full kernel support. The
-fixed val/test sets are written once by the same code with seeded noise. Validation is the 50 DIV2K-train
-images in `splits/div2k_val50.txt`, which are excluded from training. The reported test set is DIV2K val.
+Nine measured PSFs (f0–f8, f4 in focus) are re-merged from the raw HDR brackets, cropped to 768 native px,
+and block-averaged ×6 to 128 px (an effective 12 µm pixel). Training takes random 352-px crops of the 750
+DIV2K-train images (the 50 in `splits/div2k_val50.txt` are held out for validation), flips/rotates the clean
+crop only (the PSF keeps its measured orientation), and builds the blurred input on the GPU: sRGB → linear →
+FFT convolution → sRGB → 8 bit, keeping the centre 224 where every pixel has full kernel support. The protocol
+is noise-free: 8-bit quantisation is the only noise. Val/test sets are written once by the same code; the
+reported test set is the DIV2K-val 512 centre crops.
 
 ## Layout
 
 | path | role |
 |---|---|
-| `physics/psf_capture.py` | raw brackets → merged → floor-removed → 768 crop (port of `psf-processing/psf_merge.py` etc.) |
-| `physics/psf_bank.py` | 768 → ×6 block average → 128, per-channel normalised; `load_bank` (RGB order) |
-| `physics/degrade.py` | D-pipe: `DefocusDegrader` (measured bank, or explicit kernels via `blur_with`) |
-| `physics/classical.py` | Wiener (1/f² prior) and Richardson–Lucy in the same convention |
-| `scripts/remerge_psfs.py` | I1a, with the acceptance check against the committed `psf_192` |
-| `scripts/noise_calibration.py` | I3 photon-transfer fit → `configs/defocus/noise.json` |
-| `tools/make_eval_sets.py` | fixed val/test sets (seeded noise) |
-| `tools/check_pipeline.py` | G0: torch pipeline vs `psf_convolve.py` within 1 LSB |
-| `tools/make_configs.py` | expert / AiO configs at P (30k) and F (100k) tiers |
-| `tools/test_defocus.py` | any registered arch × levels → long CSV (+ `--baseline` input row) |
-| `tools/classical_eval.py` | I7: val-tuned Wiener/RL diagonals + 9×9 Wiener cross-matrix |
-| `tools/g0_report.py` | reads the test CSV, prints the G0 checklist |
-| `restormer/basicsr/data/defocus_gt_dataset.py` | `Dataset_DefocusGT` (GT crops only) |
+| `physics/psf_capture.py` | raw brackets → merged → floor-removed → 768 crop |
+| `physics/psf_bank.py` | 768 → ×6 block average → 128 px bank; `load_bank` (RGB order) |
+| `physics/degrade.py` | `DefocusDegrader`: on-the-fly blur (measured bank, or explicit kernels via `blur_with`) |
+| `physics/classical.py` | Wiener (1/f² prior) and Richardson–Lucy, same convention |
+| `scripts/remerge_psfs.py` | raw captures → `psfs/remerged/` (+ `remerge_manifest.json`) |
+| `tools/make_eval_sets.py` | fixed val/test sets → `datasets/defocus128/<split>/` |
+| `tools/make_configs.py` | expert / AiO configs, P (30k) and F (100k) tiers → `configs/defocus/` |
+| `tools/test_defocus.py` | any registered arch × levels → long CSV (`--baseline` scores the input) |
+| `tools/classical_eval.py` | val-tuned Wiener/RL diagonals + 9×9 Wiener cross-matrix |
+| `tools/analyze_transfer.py` | gain/transfer matrices, mirror ranks, predictors (Mantel tests), anchors, figure |
+| `restormer/basicsr/data/defocus_gt_dataset.py` | `Dataset_DefocusGT` (clean crops from full images) |
 | `restormer/basicsr/models/defocus_model.py` | `DefocusCleanModel` (GPU degradation in `feed_train_data`) |
 
-## Running
+Data on disk (gitignored): `datasets/DIV2K/{DIV2K_train_HR,DIV2K_valid_HR}`, `datasets/defocus128/`,
+`psfs/remerged/*.npy`. Committed: `psfs/psf_128/*.npy`, `psfs/remerged/remerge_manifest.json`.
 
-All training/eval commands run from `restormer/` with both the repo root and `restormer/` importable:
+## Conventions
+
+Training runs from `restormer/` (`./train.sh <config>`; configs use paths relative to it). Everything else runs
+from the repo root with `export PYTHONPATH=restormer:.`. Results go to `results/<wave>/` (gitignored).
+
+## Rebuilding the PSF bank and eval sets from scratch
+
+```bash
+python scripts/remerge_psfs.py --raw-root <RAW> --out-dir psfs/remerged
+python physics/psf_bank.py --in-dir psfs/remerged --out-dir psfs/psf_128
+python tools/make_eval_sets.py --src datasets/DIV2K/DIV2K_train_HR --list splits/div2k_val50.txt --split val
+python tools/make_eval_sets.py --src datasets/DIV2K/DIV2K_valid_HR --list splits/div2k_test100.txt --split test
+```
+
+## Wave 2 (current)
+
+Nine P-tier experts and one F-tier expert (f4), noise-free; classical oracles on CPU in parallel.
 
 ```bash
 cd restormer
-export PYTHONPATH=$(pwd):$(dirname $(pwd))
+export P=../configs/defocus/pilot F=../configs/defocus/full
+screen -S gpu0   #  export CUDA_VISIBLE_DEVICES=0 && ./train.sh $F/F_Expert_f4_Restormer.yml
+screen -S gpu1   #  export CUDA_VISIBLE_DEVICES=1 && ./train.sh $P/P_Expert_f0_Restormer.yml && ./train.sh $P/P_Expert_f1_Restormer.yml && ./train.sh $P/P_Expert_f2_Restormer.yml
+screen -S gpu2   #  export CUDA_VISIBLE_DEVICES=2 && ./train.sh $P/P_Expert_f3_Restormer.yml && ./train.sh $P/P_Expert_f4_Restormer.yml && ./train.sh $P/P_Expert_f5_Restormer.yml
+screen -S gpu3   #  export CUDA_VISIBLE_DEVICES=3 && ./train.sh $P/P_Expert_f6_Restormer.yml && ./train.sh $P/P_Expert_f7_Restormer.yml && ./train.sh $P/P_Expert_f8_Restormer.yml
+cd ..
+screen -S classical   #  python tools/classical_eval.py --out_csv results/wave2/classical_matrix.csv --workers 32 --rl | tee logs/classical.txt
 ```
 
-`<RAW>` below is the folder holding `F0 … F8/exposure_<t>us/{dark,glare,signal}`.
+After training (repo root):
 
-**1. Re-merge the PSFs (I1a, CPU, repo root).** Writes the uncropped merges and the 768 crops, and checks
-them against the committed `psf_192`.
 ```bash
-mkdir -p logs
-python scripts/remerge_psfs.py --raw-root <RAW> --out-dir psf-processing/multifocus_psfs/remerged \
-    --check-192 psf-processing/multifocus_psfs/psf_192 | tee logs/remerge.txt
-```
-
-**2. Build the 128 bank (I1, repo root).**
-```bash
-python physics/psf_bank.py --in-dir psf-processing/multifocus_psfs/remerged \
-    --out-dir psf-processing/multifocus_psfs/psf_128 \
-    --compare-dir psf-processing/multifocus_psfs/psf_192 | tee logs/psf_bank.txt
-```
-
-**3. Noise calibration (I3, CPU, repo root).**
-```bash
-python scripts/noise_calibration.py --raw-root <RAW> --out configs/defocus/noise.json \
-    --plot configs/defocus/noise_ptc.png | tee logs/noise.txt
-```
-
-**4. Pipeline check (G0, one GPU, repo root).**
-```bash
-PYTHONPATH=.:restormer python tools/check_pipeline.py --image datasets/DIV2K/DIV2K_valid_HR/0801.png \
-    --psf-dir psf-processing/multifocus_psfs/psf_192 --psf-size 192 --level f8 | tee logs/check_pipeline.txt
-```
-
-**5. Fixed val/test sets (restormer/).** Calibrated noise, plus a noise-free copy for the ablation run.
-```bash
-cd restormer && export PYTHONPATH=$(pwd):$(dirname $(pwd))
-for NZ in ../configs/defocus/noise.json none; do
-  G=Defocus128; [ "$NZ" = none ] && G=Defocus128_nonoise
-  python ../tools/make_eval_sets.py --src ../datasets/DIV2K/DIV2K_train_HR --list ../splits/div2k_val50.txt \
-      --split val --group $G --psf-dir ../psf-processing/multifocus_psfs/psf_128 --noise $NZ
-  python ../tools/make_eval_sets.py --src ../datasets/DIV2K/DIV2K_valid_HR --list ../splits/div2k_test100.txt \
-      --split test --group $G --psf-dir ../psf-processing/multifocus_psfs/psf_128 --noise $NZ
+export PYTHONPATH=restormer:.
+CSV=results/wave2/test_matrix.csv
+python tools/test_defocus.py --baseline --split test --out_csv $CSV
+for k in 0 1 2 3 4 5 6 7 8; do
+  python tools/test_defocus.py --config configs/defocus/pilot/P_Expert_f${k}_Restormer.yml \
+      --weights restormer/experiments/P_Expert_f${k}_Restormer/models/net_g_latest.pth --tag P_f$k --out_csv $CSV
 done
+python tools/test_defocus.py --config configs/defocus/full/F_Expert_f4_Restormer.yml \
+    --weights restormer/experiments/F_Expert_f4_Restormer/models/net_g_latest.pth --tag F_f4 --out_csv $CSV
+python tools/analyze_transfer.py --csv $CSV --classical results/wave2/classical_matrix.csv \
+    --uncropped-dir psfs/remerged --out-dir results/wave2/analysis | tee logs/analysis.txt
 ```
-
-**6. Wave 1 (4 GPUs, restormer/).** One screen per GPU. Runs chained with `&&` start when the previous
-one finishes. BasicSR writes each run's full log to `experiments/<name>/train_<name>_*.log`, so nothing is lost
-if a screen closes.
-```bash
-export P=../configs/defocus/pilot F=../configs/defocus/full   # exported, so every new screen inherits them
-
-screen -S gpu0   # then, inside:
-export CUDA_VISIBLE_DEVICES=0 && ./train.sh $F/F_Expert_f4_Restormer.yml
-# Ctrl-a d to detach; the same pattern for the others:
-screen -S gpu1   #  export CUDA_VISIBLE_DEVICES=1 && ./train.sh $P/P_Expert_f4_Restormer.yml && ./train.sh $P/P_Expert_f3_Restormer.yml
-screen -S gpu2   #  export CUDA_VISIBLE_DEVICES=2 && ./train.sh $P/P_Expert_f8_Restormer.yml && ./train.sh $P/P_Expert_f4_Restormer_nonoise.yml
-screen -S gpu3   #  export CUDA_VISIBLE_DEVICES=3 && ./train.sh $P/P_Expert_f0_Restormer.yml
-```
-**7. Classical baselines (I7, CPU, in a fifth screen alongside step 6, restormer/).**
-```bash
-python ../tools/classical_eval.py --group Defocus128 --psf-dir ../psf-processing/multifocus_psfs/psf_128 \
-    --out_csv ../results/classical/classical_matrix.csv --workers 16 --rl | tee ../logs/classical.txt
-```
-
-**8. Evaluate and report G0 (restormer/).**
-```bash
-CSV=../results/g0/test_matrix.csv
-python ../tools/test_defocus.py --baseline --split test --group Defocus128 --out_csv $CSV
-for R in P_Expert_f4 P_Expert_f8 P_Expert_f0 P_Expert_f3 F_Expert_f4; do
-  T=$(echo $R | sed 's/_Expert//'); TIER=$([ ${R:0:1} = P ] && echo pilot || echo full)
-  python ../tools/test_defocus.py --config ../configs/defocus/$TIER/${R}_Restormer.yml \
-      --weights experiments/${R}_Restormer/models/net_g_latest.pth --tag $T \
-      --split test --group Defocus128 --out_csv $CSV
-done
-python ../tools/test_defocus.py --baseline --split test --group Defocus128_nonoise \
-    --out_csv ../results/g0/test_matrix_nonoise.csv
-python ../tools/test_defocus.py --config ../configs/defocus/pilot/P_Expert_f4_Restormer_nonoise.yml \
-    --weights experiments/P_Expert_f4_Restormer_nonoise/models/net_g_latest.pth --tag P_f4_nonoise \
-    --split test --group Defocus128_nonoise --out_csv ../results/g0/test_matrix_nonoise.csv
-python ../tools/g0_report.py --csv $CSV | tee ../logs/g0_report.txt
-```
-
-## What to upload for analysis
-
-**While wave 1 runs.** Steps 1–4 finish in minutes, so send these right away:
-- `logs/remerge.txt` and `psf-processing/multifocus_psfs/remerged/remerge_manifest.json`
-- `logs/psf_bank.txt`
-- `logs/noise.txt`, `configs/defocus/noise.json` and `configs/defocus/noise_ptc.png`
-- `logs/check_pipeline.txt`
-- `restormer/Motion_Deblurring/Datasets/test/Defocus128/manifest.json`
-- The partial `restormer/experiments/<run>/train_<run>_*.log` for each run, once it has passed its first two
-  validations (5k iterations for pilot runs, 10k for the full run). This catches a broken pipeline, a data
-  bottleneck (`data_time`) or a bad learning curve early.
-- `logs/classical.txt`, `results/classical/classical_matrix.csv` and `classical_matrix.params.json`, when
-  step 7 finishes.
-
-**When wave 1 is done.**
-- The final `train_<run>_*.log` for all six runs
-- `results/g0/test_matrix.csv`, `results/g0/test_matrix_nonoise.csv` and `logs/g0_report.txt`

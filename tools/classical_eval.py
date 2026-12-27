@@ -9,11 +9,10 @@ I7: classical oracle baselines on the fixed sets (CPU only).
 
 Rows go to the same long CSV format as tools/test_defocus.py, so the classical
 rows sit next to the deep rows in one table. Tuned parameters -> <out>.params.json.
+Any tuned value at the edge of its grid is flagged.
 
-Run from restormer/:
-    python ../tools/classical_eval.py --group Defocus128 \
-        --psf-dir ../psf-processing/multifocus_psfs/psf_128 \
-        --out_csv ../results/classical/classical_matrix.csv --workers 16 [--rl]
+From the repo root (RL dominates the runtime; ~25 core-hours at 1280 iterations):
+    python tools/classical_eval.py --out_csv results/wave2/classical_matrix.csv --workers 32 --rl
 """
 import argparse
 import csv
@@ -33,8 +32,8 @@ from physics.classical import Canvas, grad_energy, otf, richardson_lucy, srgb_to
 from physics.psf_bank import load_bank  # noqa: E402
 
 LEVELS = [f'f{k}' for k in range(9)]
-LAMS = np.logspace(-5, 1, 25)
-RL_ITERS = [5, 10, 20, 40, 80, 160]
+LAMS = np.logspace(-7, 1, 33)
+RL_ITERS = [10, 20, 40, 80, 160, 320, 640, 1280]
 G = {}  # per-worker globals
 
 
@@ -99,9 +98,8 @@ def pairs(base, lvl):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--data_root', default='./Motion_Deblurring/Datasets')
-    ap.add_argument('--group', default='Defocus128')
-    ap.add_argument('--psf-dir', required=True)
+    ap.add_argument('--data_root', default='datasets/defocus128')
+    ap.add_argument('--psf-dir', default='psfs/psf_128')
     ap.add_argument('--psf-size', type=int, default=128)
     ap.add_argument('--psf-channel-order', default='bgr')
     ap.add_argument('--levels', nargs='+', default=LEVELS)
@@ -117,7 +115,7 @@ def main():
     pool = Pool(args.workers, initializer=_init, initargs=(bank, args.psf_size))
 
     # 1) tuning on val50
-    vbase = os.path.join(args.data_root, 'val', args.group)
+    vbase = os.path.join(args.data_root, 'val')
     jobs = [(i, lq, gt, args.rl) for i, lvl in enumerate(L) for lq, gt in pairs(vbase, lvl)]
     acc_w = np.zeros((len(L), len(LAMS)))
     acc_r = np.zeros((len(L), len(RL_ITERS)))
@@ -140,10 +138,11 @@ def main():
         params['rl_iters'] = dict(zip(L, rl_it))
         params['val_psnr_rl'] = dict(zip(L, acc_r.max(1).round(3).tolist()))
         for i, lvl in enumerate(L):
-            print(f'val {lvl}: RL best iterations {rl_it[i]} -> {acc_r[i].max():.2f} dB')
+            edge = ' (AT GRID EDGE)' if np.argmax(acc_r[i]) == len(RL_ITERS) - 1 else ''
+            print(f'val {lvl}: RL best iterations {rl_it[i]}{edge} -> {acc_r[i].max():.2f} dB')
 
     # 2) + 3) test100
-    tbase = os.path.join(args.data_root, 'test', args.group)
+    tbase = os.path.join(args.data_root, 'test')
     jobs = [(j, lq, gt, lams, rl_it, not args.no_cross, args.ssim_cross)
             for j, lvl in enumerate(L) for lq, gt in pairs(tbase, lvl)]
     agg = {}
@@ -157,13 +156,13 @@ def main():
         v = np.array(vals, dtype=float)
         tag = f'{"Wiener" if kind == "wiener" else "RL"}_{L[i]}'
         s = np.nanmean(v[:, 1]) if not np.all(np.isnan(v[:, 1])) else float('nan')
-        rows.append((tag, kind, L[j], 'test', args.group, f'{v[:, 0].mean():.4f}', f'{s:.4f}', len(v)))
+        rows.append((tag, kind, L[j], 'test', f'{v[:, 0].mean():.4f}', f'{s:.4f}', len(v)))
     os.makedirs(os.path.dirname(os.path.abspath(args.out_csv)), exist_ok=True)
     new = not os.path.exists(args.out_csv)
     with open(args.out_csv, 'a', newline='') as fh:
         w = csv.writer(fh)
         if new:
-            w.writerow(['tag', 'arch', 'test_level', 'split', 'group', 'psnr', 'ssim', 'n'])
+            w.writerow(['tag', 'arch', 'test_level', 'split', 'psnr', 'ssim', 'n'])
         w.writerows(rows)
     with open(os.path.splitext(args.out_csv)[0] + '.params.json', 'w') as fh:
         json.dump(params, fh, indent=2)

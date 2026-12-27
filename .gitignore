@@ -61,5 +61,5 @@ temp/
 *.backup
 *.log
 
-# defocus-v2: native-size re-merged PSFs are large; keep only the manifest
-psf-processing/multifocus_psfs/remerged/*.npy
+# native-size re-merged PSFs are large; commit only remerge_manifest.json
+psfs/remerged/*.npy

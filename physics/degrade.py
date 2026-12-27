@@ -2,15 +2,17 @@
 D-pipe: on-the-fly image formation for the defocus family.
 
     sRGB GT crop (out + k)  ->  linear  ->  per-sample, per-channel FFT blur
-    with a normalised PSF   ->  Poisson-Gaussian noise (var = a*x + b)
-    ->  sRGB  ->  8-bit quantise  ->  valid centre crop (out)
+    with a normalised PSF   ->  sRGB  ->  8-bit quantise  ->  valid centre crop (out)
+
+The protocol is noise-free: 8-bit quantisation is the only noise source.
 
 Geometry. A GT crop of side n = out + k is blurred with a k x k kernel. The
 output pixel i (in GT coordinates) is
     lq[i] = sum_j h[j] * x[i + c - j],   c = (k - 1) // 2,
-which is exactly scipy.signal.fftconvolve(..., mode='same') as used by
-psf-processing/psf_convolve.py. With n = out + k the centre `out` crop starts at
-offset k//2 and every output pixel has full kernel support inside the crop, so a
+which is exactly scipy.signal.fftconvolve(..., mode='same') (verified against
+the original offline pipeline to within 1 LSB at Gate G0). With n = out + k the
+centre `out` crop starts at offset k//2 and every output pixel has full kernel
+support inside the crop, so a
 size-n circular FFT gives the linear (valid) result with no padding and no
 boundary model. The GT target is the same centre crop of the clean input.
 
@@ -19,8 +21,6 @@ Training: 352 GT crop, k = 128 -> 224 patch. Eval writer: 640 -> 512.
 The PSF source is whatever [L, 3, k, k] tensor is handed in (measured bank now;
 rendered samples or an external TTA kernel later via `blur_with`).
 """
-import json
-
 import torch
 import torch.nn.functional as F
 
@@ -34,38 +34,17 @@ def linear_to_srgb(x):
     return torch.where(x <= 0.0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - 0.055)
 
 
-def load_noise(spec):
-    """None / 'none' -> None; path to noise.json -> (a, b); dict with a, b -> (a, b)."""
-    if spec is None or spec == 'none':
-        return None
-    if isinstance(spec, str):
-        with open(spec) as f:
-            spec = json.load(f)
-    return float(spec['a']), float(spec['b'])
-
-
-def add_noise(lin, noise, generator=None):
-    """Heteroscedastic Gaussian approximation of Poisson-Gaussian noise in linear space."""
-    if noise is None:
-        return lin
-    a, b = noise
-    std = (a * lin.clamp(min=0) + b).sqrt()
-    n = torch.randn(lin.shape, generator=generator, device=lin.device, dtype=lin.dtype)
-    return lin + std * n
-
-
 def quantize8(x):
     return torch.round(x * 255.0) / 255.0
 
 
 class DefocusDegrader:
-    def __init__(self, psfs, noise=None, quantize=True):
-        """psfs: [L, 3, k, k] (RGB, channels sum to 1); noise: None or (a, b)."""
+    def __init__(self, psfs, quantize=True):
+        """psfs: [L, 3, k, k] (RGB, channels sum to 1)."""
         psfs = torch.as_tensor(psfs, dtype=torch.float32)
         assert psfs.ndim == 4 and psfs.shape[1] == 3 and psfs.shape[2] == psfs.shape[3]
         self.psfs = psfs
         self.k = psfs.shape[-1]
-        self.noise = noise
         self.quantize = quantize
         self._otf = {}
 
@@ -102,9 +81,8 @@ class DefocusDegrader:
         """Blur with explicit per-sample kernels psfs [B,3,k,k] (rendered / external)."""
         return self._blur(lin, self._otf_for(psfs.to(lin), *lin.shape[-2:]))
 
-    def finish(self, y_lin, generator=None):
-        y = add_noise(y_lin, self.noise, generator)
-        y = linear_to_srgb(y)
+    def finish(self, y_lin):
+        y = linear_to_srgb(y_lin)
         return quantize8(y) if self.quantize else y
 
     def crop_gt(self, gt):
@@ -113,7 +91,7 @@ class DefocusDegrader:
         return gt[..., o:o + nh - self.k, o:o + nw - self.k]
 
     @torch.no_grad()
-    def __call__(self, gt_srgb, ids, generator=None):
+    def __call__(self, gt_srgb, ids):
         """gt_srgb [B,3,out+k,out+k] in [0,1] -> (lq, gt), both [B,3,out,out]."""
         y = self.blur(srgb_to_linear(gt_srgb), ids)
-        return self.finish(y, generator), self.crop_gt(gt_srgb)
+        return self.finish(y), self.crop_gt(gt_srgb)

@@ -6,17 +6,15 @@ The same `prepare` entry point accepts rendered PSFs later (Phase 2), so the
 measured and rendered banks go through one code path.
 
 Centring: the 768 crop puts the energy centroid at index 384, so after x6 the
-centroid sits at 63.5 while the convolution anchor is (k-1)//2 = 63. This is the
-same half-pixel convention as the old 192 bank (centroid 95.5, anchor 95); it is
-part of the kernel, so restorers and Wiener see it consistently.
+centroid sits at 63.5 while the convolution anchor is (k-1)//2 = 63. The
+half-pixel offset is part of the kernel, so restorers and Wiener see it
+consistently.
 
 Channel order on disk follows the capture (see physics/psf_capture.py). The
 training/eval code works in RGB, so load_bank(..., channel_order='bgr') flips.
 
 Build (from the repo root):
-    python physics/psf_bank.py --in-dir psf-processing/multifocus_psfs/remerged \
-        --out-dir psf-processing/multifocus_psfs/psf_128 --factor 6 \
-        --compare-dir psf-processing/multifocus_psfs/psf_192
+    python physics/psf_bank.py --in-dir psfs/remerged --out-dir psfs/psf_128
 """
 import argparse
 import os
@@ -78,7 +76,6 @@ def main():
     ap.add_argument('--levels', nargs='+', default=LEVELS)
     ap.add_argument('--src-size', type=int, default=768)
     ap.add_argument('--factor', type=int, default=6)
-    ap.add_argument('--compare-dir', default=None, help='old psf_192 bank, for the ee90 ratio check')
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -89,12 +86,7 @@ def main():
         p = prepare(src, args.factor)
         np.save(os.path.join(args.out_dir, f'psf_{lvl}_{size}.npy'), p.astype(np.float32))
         sums = p.reshape(-1, p.shape[-1]).sum(0) if p.ndim == 3 else [p.sum()]
-        msg = f'  {lvl}: sums {np.round(sums, 6).tolist()}  ee90 {ee_radius(p):5.1f}  ee99 {ee_radius(p, .99):5.1f}'
-        if args.compare_dir:
-            old = np.load(os.path.join(args.compare_dir, f'psf_{lvl}_192.npy'))
-            r = ee_radius(p) / ee_radius(old)
-            msg += f'  | ee90 ratio vs 192: {r:.3f} (expect ~0.667)'
-        print(msg)
+        print(f'  {lvl}: sums {np.round(sums, 6).tolist()}  ee90 {ee_radius(p):5.1f}  ee99 {ee_radius(p, .99):5.1f}')
 
 
 if __name__ == '__main__':
