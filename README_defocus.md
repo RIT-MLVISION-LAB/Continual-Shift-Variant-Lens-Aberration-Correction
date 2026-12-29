@@ -77,3 +77,40 @@ python tools/test_defocus.py --config configs/defocus/full/F_Expert_f4_Restormer
 python tools/analyze_transfer.py --csv $CSV --classical results/wave2/classical_matrix.csv \
     --uncropped-dir psfs/remerged --out-dir results/wave2/analysis | tee logs/analysis.txt
 ```
+
+## Physics method (branch `physics-method`)
+
+| path | role |
+|---|---|
+| `physics/renderer.py` | `FamilyRenderer`: single-exit-field forward model (mask phase, z4, defocus steps, rotations, spectrum) via matrix Fourier transforms |
+| `physics/phase_retrieval.py` | loss, staged fitting, angle scan, centroid alignment, export of rendered 128 banks, synthetic family |
+| `scripts/fit_family.py` | Phase-2 driver: `--synthetic` self-test, `--protocol all / lopo / subset` |
+| `scripts/psf_energy_budget.py` | encircled energy of the uncropped PSFs; what the 768/1024 windows keep |
+| `tools/adapt.py` | Phase-3 simulate-and-adapt: source model + target PSF → K-step fine-tune (full / LoRA / norm) → gap closure |
+| `restormer/basicsr/models/archs/lora.py` | architecture-agnostic 1×1-conv LoRA (zero-init) |
+
+Run order (repo root, `export PYTHONPATH=restormer:.`; each fit needs one GPU, ~5–10 GB, and can share a
+GPU with a training run):
+
+```bash
+python scripts/psf_energy_budget.py --out results/phase2/energy_budget                       # CPU, minutes
+python scripts/fit_family.py --synthetic --out results/phase2/synthetic                       # tests the code itself
+python scripts/fit_family.py --protocol all  --out results/phase2/all       --export psfs/rendered_all
+python scripts/fit_family.py --protocol all  --nfold 5 --out results/phase2/all_sym5
+python scripts/fit_family.py --protocol lopo --out results/phase2/lopo      --export psfs/rendered_lopo
+python scripts/fit_family.py --protocol subset --train f0 f4 f8 --nfold 5 --out results/phase2/sub048_sym5 --export psfs/rendered_sub048_sym5
+python scripts/fit_family.py --protocol subset --train f0 f4 f8 --out results/phase2/sub048_free
+# restoration-level check of the renderer: Wiener with each level's leave-one-out predicted kernel
+python tools/classical_eval.py --psf-dir psfs/rendered_lopo --no-cross --out_csv results/phase2/wiener_rendered_lopo.csv --workers <N>
+```
+
+Phase 3 (after wave 2; one GPU per run):
+
+```bash
+for MODE in full lora norm; do
+  python tools/adapt.py --config configs/defocus/pilot/P_Expert_f4_Restormer.yml \
+      --weights restormer/experiments/P_Expert_f4_Restormer/models/net_g_latest.pth --source-tag P_f4 \
+      --source-level f4 --target-level f8 --mode $MODE --expert-csv results/wave2/test_matrix.csv \
+      --out_csv results/phase3/adapt.csv
+done
+```
