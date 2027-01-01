@@ -20,12 +20,12 @@ reported test set is the DIV2K-val 512 centre crops.
 | `physics/psf_capture.py` | raw brackets → merged → floor-removed → 768 crop |
 | `physics/psf_bank.py` | 768 → ×6 block average → 128 px bank; `load_bank` (RGB order) |
 | `physics/degrade.py` | `DefocusDegrader`: on-the-fly blur (measured bank, or explicit kernels via `blur_with`) |
-| `physics/classical.py` | Wiener (1/f² prior) and Richardson–Lucy, same convention |
+| `physics/classical.py` | boundary-aware Tikhonov (1/f² prior, CG) and Richardson–Lucy, same convention |
 | `scripts/remerge_psfs.py` | raw captures → `psfs/remerged/` (+ `remerge_manifest.json`) |
 | `tools/make_eval_sets.py` | fixed val/test sets → `datasets/defocus128/<split>/` |
 | `tools/make_configs.py` | expert / AiO configs, P (30k) and F (100k) tiers → `configs/defocus/` |
 | `tools/test_defocus.py` | any registered arch × levels → long CSV (`--baseline` scores the input) |
-| `tools/classical_eval.py` | val-tuned Wiener/RL diagonals + 9×9 Wiener cross-matrix |
+| `tools/classical_eval.py` | val-tuned Tikhonov/RL diagonals + 9×9 Tikhonov cross-matrix |
 | `tools/analyze_transfer.py` | gain/transfer matrices, mirror ranks, predictors (Mantel tests), anchors, figure |
 | `restormer/basicsr/data/defocus_gt_dataset.py` | `Dataset_DefocusGT` (clean crops from full images) |
 | `restormer/basicsr/models/defocus_model.py` | `DefocusCleanModel` (GPU degradation in `feed_train_data`) |
@@ -100,8 +100,8 @@ python scripts/fit_family.py --protocol all  --nfold 5 --out results/phase2/all_
 python scripts/fit_family.py --protocol lopo --out results/phase2/lopo      --export psfs/rendered_lopo
 python scripts/fit_family.py --protocol subset --train f0 f4 f8 --nfold 5 --out results/phase2/sub048_sym5 --export psfs/rendered_sub048_sym5
 python scripts/fit_family.py --protocol subset --train f0 f4 f8 --out results/phase2/sub048_free
-# restoration-level check of the renderer: Wiener with each level's leave-one-out predicted kernel
-python tools/classical_eval.py --psf-dir psfs/rendered_lopo --no-cross --out_csv results/phase2/wiener_rendered_lopo.csv --workers <N>
+# restoration-level check of the renderer: Tikhonov with each level's leave-one-out predicted kernel
+python tools/classical_eval.py --psf-dir psfs/rendered_lopo --no-cross --out_csv results/phase2/tik_rendered_lopo.csv --workers <N>
 ```
 
 Phase 3 (after wave 2; one GPU per run):

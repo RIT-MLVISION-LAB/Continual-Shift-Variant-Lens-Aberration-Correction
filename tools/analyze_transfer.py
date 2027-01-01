@@ -13,7 +13,7 @@ Reports
   * predictors of the off-diagonal deep gain, each with a Mantel permutation test
     (level labels of the predictor matrix permuted jointly, so the dependence
     between cells sharing a level is respected):
-      wiener   empirical Wiener cross-matrix gain (classical CSV)
+      classical empirical classical (masked Tikhonov) cross-matrix gain (classical CSV)
       ncc      shift-aligned sqrt-PSF NCC (ncc_180: against the 180-deg-rotated partner)
       ee90     -|ee90_i - ee90_j| (uncropped PSFs if --uncropped-dir is given)
       dk       -|i - j|
@@ -195,17 +195,17 @@ def main():
     P = psf_predictors(bank, ee)
     if args.classical:
         C = load_csv(args.classical)
-        P['wiener'] = np.array([[C[f'Wiener_{li}'][lj] - D['input'][lj] for lj in LEVELS] for li in LEVELS])
+        P['classical'] = np.array([[C[f'Tik_{li}'][lj] - D['input'][lj] for lj in LEVELS] for li in LEVELS])
 
     print(f'\npredictors of off-diagonal deep gain ({len(off)} cells; Mantel test, {args.perms} label permutations; '
           f'ee90 from {ee_src}):')
     pred = {}
-    for name in ['wiener', 'ncc', 'ncc_180', 'ee90', 'dk', 'mirror', 'parity']:
+    for name in ['classical', 'ncc', 'ncc_180', 'ee90', 'dk', 'mirror', 'parity']:
         if name not in P:
             continue
         rho, p = mantel(P[name], off, gains, args.perms, rng)
         pred[name] = {'rho': rho, 'p': p}
-        print(f'  {name:8} rho {rho:+.3f}  p {p:.4f}')
+        print(f'  {name:9} rho {rho:+.3f}  p {p:.4f}')
     out['predictors'] = pred
 
     Dist = 1 - P['ncc']
